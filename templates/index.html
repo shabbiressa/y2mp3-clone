@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Y2MP3 - YouTube to MP3 Converter & Downloader</title>
+<meta name="description" content="Convert YouTube videos to 320kbps MP3 audio with instant in-site search, zero advertisements, and built-in audio playback.">
+<style>
+  :root{
+    --bg:#0f1115; --surface:#171a21; --surface2:#1f232d; --border:#2a2f3a;
+    --text:#f2f4f8; --muted:#9aa3b2; --accent:#ff3b5c; --accent2:#ff7a59;
+    --green:#2ecc71; --shadow:0 10px 30px rgba(0,0,0,.35);
+  }
+  [data-theme="light"]{
+    --bg:#f6f7f9; --surface:#ffffff; --surface2:#eef0f4; --border:#dde1e8;
+    --text:#16181d; --muted:#5c6572; --shadow:0 10px 30px rgba(20,24,40,.10);
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:'Segoe UI',system-ui,-apple-system,Arial,sans-serif;background:var(--bg);color:var(--text);min-height:100vh}
+  a{color:var(--accent)}
+  header{display:flex;align-items:center;justify-content:space-between;padding:16px 5vw;border-bottom:1px solid var(--border);position:sticky;top:0;background:var(--bg);z-index:20}
+  .logo{font-size:26px;font-weight:800;letter-spacing:-.5px}
+  .logo span{color:var(--accent)}
+  .logo small{display:block;font-size:11px;font-weight:500;color:var(--muted);letter-spacing:.4px}
+  #themeBtn{background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:999px;padding:8px 14px;cursor:pointer;font-size:14px}
+  main{max-width:980px;margin:0 auto;padding:36px 20px 60px}
+  .hero{text-align:center;padding:26px 0 8px}
+  .hero h1{font-size:clamp(28px,5vw,44px);font-weight:800;line-height:1.15}
+  .hero h1 em{font-style:normal;background:linear-gradient(90deg,var(--accent),var(--accent2));-webkit-background-clip:text;background-clip:text;color:transparent}
+  .hero p{color:var(--muted);margin:14px auto 0;max-width:640px;font-size:16px}
+  .searchbox{display:flex;gap:10px;margin:30px auto 0;max-width:720px;background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:8px;box-shadow:var(--shadow)}
+  .searchbox input{flex:1;border:none;outline:none;background:transparent;color:var(--text);font-size:16px;padding:10px 12px;min-width:0}
+  .searchbox select{background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:0 8px;font-size:14px}
+  .btn{background:linear-gradient(90deg,var(--accent),var(--accent2));color:#fff;border:none;border-radius:12px;padding:12px 22px;font-size:16px;font-weight:700;cursor:pointer;white-space:nowrap}
+  .btn:disabled{opacity:.55;cursor:wait}
+  .btn.ghost{background:var(--surface2);color:var(--text);border:1px solid var(--border)}
+  .hint{color:var(--muted);font-size:13px;margin-top:12px;text-align:center}
+  .statusline{text-align:center;margin-top:18px;min-height:22px;color:var(--muted)}
+  .statusline.error{color:#ff6b81}
+  .spinner{display:inline-block;width:16px;height:16px;border:3px solid var(--border);border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite;vertical-align:-3px;margin-right:8px}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  #results{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:16px;margin-top:26px}
+  .card{background:var(--surface);border:1px solid var(--border);border-radius:14px;overflow:hidden;cursor:pointer;transition:transform .15s,border-color .15s}
+  .card:hover{transform:translateY(-3px);border-color:var(--accent)}
+  .card img{width:100%;aspect-ratio:16/9;object-fit:cover;display:block}
+  .card .meta{padding:10px 12px}
+  .card .t{font-size:14px;font-weight:600;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .card .c{font-size:12px;color:var(--muted);margin-top:5px;display:flex;justify-content:space-between}
+  /* Studio panel */
+  #studio{display:none;margin-top:30px;background:var(--surface);border:1px solid var(--border);border-radius:18px;padding:20px;box-shadow:var(--shadow)}
+  #studio.open{display:block}
+  #studio h2{font-size:19px;line-height:1.35;margin-bottom:4px}
+  #studio .chan{color:var(--muted);font-size:13px;margin-bottom:14px}
+  .playerwrap{position:relative;padding-top:56.25%;border-radius:12px;overflow:hidden;background:#000}
+  .playerwrap iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
+  .controls{display:flex;flex-wrap:wrap;gap:14px;align-items:center;margin-top:18px}
+  .seg{display:flex;background:var(--surface2);border:1px solid var(--border);border-radius:12px;overflow:hidden}
+  .seg button{background:transparent;color:var(--muted);border:none;padding:10px 18px;font-size:15px;font-weight:700;cursor:pointer}
+  .seg button.active{background:linear-gradient(90deg,var(--accent),var(--accent2));color:#fff}
+  .controls select{background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:10px;font-size:14px}
+  .progresswrap{display:none;margin-top:18px}
+  .progresswrap.show{display:block}
+  .bar{height:12px;background:var(--surface2);border-radius:999px;overflow:hidden;border:1px solid var(--border)}
+  .bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--accent),var(--accent2));transition:width .4s}
+  .progresswrap .lbl{font-size:13px;color:var(--muted);margin-top:7px}
+  #doneBox{display:none;margin-top:18px;background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:16px}
+  #doneBox.show{display:block}
+  #doneBox audio{width:100%;margin:10px 0}
+  section.info{margin-top:56px}
+  section.info h2{font-size:26px;margin-bottom:14px}
+  section.info p, section.info li{color:var(--muted);line-height:1.65;font-size:15px}
+  .steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:14px;margin-top:8px}
+  .step{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:16px}
+  .step b{display:block;margin-bottom:6px;color:var(--text)}
+  .step .n{font-size:22px;font-weight:800;color:var(--accent)}
+  table{width:100%;border-collapse:collapse;background:var(--surface);border-radius:12px;overflow:hidden;font-size:14px}
+  th,td{padding:12px 14px;border-bottom:1px solid var(--border);text-align:left}
+  th{background:var(--surface2)}
+  td{color:var(--muted)} td:first-child{color:var(--text);font-weight:600}
+  details{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:14px 16px;margin-bottom:10px}
+  summary{cursor:pointer;font-weight:600}
+  details p{margin-top:8px}
+  footer{border-top:1px solid var(--border);padding:24px 5vw;text-align:center;color:var(--muted);font-size:13px}
+  @media(max-width:560px){ .searchbox{flex-direction:column} .searchbox .btn{width:100%} }
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">Y2<span>MP3</span><small>YOUTUBE TO MP3 CONVERTER</small></div>
+  <button id="themeBtn" title="Toggle dark mode">🌙 Dark</button>
+</header>
+
+<main>
+  <div class="hero">
+    <h1>YouTube to <em>MP3 Converter</em></h1>
+    <p>Convert YouTube videos to 320kbps MP3 audio with instant in-site search, zero advertisements, and built-in audio playback.</p>
+  </div>
+
+  <form class="searchbox" id="searchForm">
+    <input id="query" type="text" placeholder="Paste a YouTube link or type a song / video name…" autocomplete="off">
+    <select id="quickFormat" title="Format">
+      <option value="mp3">MP3</option>
+      <option value="mp4">MP4</option>
+    </select>
+    <button class="btn" type="submit" id="goBtn">Convert</button>
+  </form>
+  <div class="hint">Works with youtube.com and youtu.be links — or just search by name, no link needed.</div>
+  <div class="statusline" id="statusLine"></div>
+
+  <div id="results"></div>
+
+  <div id="studio">
+    <h2 id="stTitle"></h2>
+    <div class="chan" id="stChan"></div>
+    <div class="playerwrap"><iframe id="stPlayer" allow="accelerometer; autoplay; encrypted-media; picture-in-picture" allowfullscreen title="Video preview"></iframe></div>
+    <div class="controls">
+      <div class="seg" id="fmtSeg">
+        <button type="button" data-fmt="mp3" class="active">MP3</button>
+        <button type="button" data-fmt="mp4">MP4</button>
+      </div>
+      <select id="bitrate" title="MP3 quality">
+        <option value="320">320 kbps — Extreme</option>
+        <option value="256">256 kbps — High</option>
+        <option value="192">192 kbps — Standard</option>
+      </select>
+      <button class="btn" id="convertBtn">Convert Now</button>
+      <button class="btn ghost" id="closeStudio" type="button">Close</button>
+    </div>
+    <div class="progresswrap" id="progressWrap">
+      <div class="bar"><i id="barFill"></i></div>
+      <div class="lbl" id="progressLbl">Starting…</div>
+    </div>
+    <div id="doneBox">
+      <b>✅ Your file is ready</b>
+      <audio id="audioPreview" controls preload="metadata"></audio>
+      <div><a class="btn" id="downloadBtn" href="#" style="display:inline-block;text-decoration:none">⬇ Download</a></div>
+    </div>
+  </div>
+
+  <section class="info">
+    <h2>How to Convert YouTube to MP3</h2>
+    <div class="steps">
+      <div class="step"><span class="n">1</span><b>Find or Paste</b>Type a song title or creator name into the search bar, or paste the YouTube URL.</div>
+      <div class="step"><span class="n">2</span><b>Preview</b>Click a video to open the studio panel and preview it in the built-in player.</div>
+      <div class="step"><span class="n">3</span><b>Select Format</b>Choose MP3 at 320 / 256 / 192 kbps, or MP4 video.</div>
+      <div class="step"><span class="n">4</span><b>Convert</b>Hit Convert — the server fetches the stream and encodes it with FFmpeg.</div>
+      <div class="step"><span class="n">5</span><b>Download</b>Play it in the browser or download the file straight to your device.</div>
+    </div>
+  </section>
+
+  <section class="info">
+    <h2>Bitrate Comparison</h2>
+    <table>
+      <tr><th>Format &amp; Quality</th><th>Encoding Bitrate</th><th>Recommended Use</th></tr>
+      <tr><td>MP3 Extreme Quality</td><td>320 kbps (CBR)</td><td>Audiophile listening, studio monitors, high-end car audio</td></tr>
+      <tr><td>MP3 High Quality</td><td>256 kbps (CBR)</td><td>Standard headphones, daily music libraries</td></tr>
+      <tr><td>MP3 Standard Quality</td><td>192 kbps (CBR)</td><td>Audiobooks, podcasts, interviews, lectures</td></tr>
+      <tr><td>MP4 Video Format</td><td>Up to 720p HD</td><td>Offline viewing for commutes, flights, archiving</td></tr>
+    </table>
+  </section>
+
+  <section class="info">
+    <h2>Frequently Asked Questions</h2>
+    <details><summary>What is a YouTube to MP3 converter?</summary><p>It extracts the audio track from a YouTube video and encodes it into a standard MP3 file, so you can save music, podcasts, speeches and lectures for offline playback without an internet connection.</p></details>
+    <details><summary>How do I convert YouTube to MP3 here?</summary><p>Paste the video link into the search box (or type the title and search), open the video in the studio panel, choose MP3 and your bitrate, click Convert, then download the finished file.</p></details>
+    <details><summary>What quality options are available?</summary><p>MP3 at 320 kbps (Extreme), 256 kbps (High) and 192 kbps (Standard), plus MP4 video up to 720p.</p></details>
+    <details><summary>Can I download videos in MP4 format?</summary><p>Yes — toggle the format selector to MP4 in the search bar or in the studio panel to download the video with audio for offline watching.</p></details>
+    <details><summary>What if the YouTube URL doesn't work?</summary><p>Check the video is public (not private or geo-restricted) and the URL is complete — youtube.com/watch?v=… and youtu.be/… links both work. You can also find the video with the built-in search instead.</p></details>
+    <details><summary>Is it legal to convert YouTube videos to MP3?</summary><p>Use this tool for lawful personal use: public domain audio, Creative Commons media, royalty-free content, or videos you own or have permission for. Always respect copyright and support the original creators.</p></details>
+  </section>
+</main>
+
+<footer>Y2MP3 Clone — for personal use with content you have the rights to. Please respect copyright and YouTube's Terms of Service.</footer>
+
+<script>
+const $ = id => document.getElementById(id);
+const statusLine = $('statusLine');
+let current = null;      // {id,title,channel,url}
+let format = 'mp3';
+let pollTimer = null;
+
+function setStatus(html, isError){
+  statusLine.innerHTML = html || '';
+  statusLine.className = 'statusline' + (isError ? ' error' : '');
+}
+function fmtDur(s){
+  if(!s && s !== 0) return '';
+  s = Math.round(s);
+  const h = Math.floor(s/3600), m = Math.floor((s%3600)/60), sec = s%60;
+  return (h ? h+':' : '') + String(m).padStart(h?2:1,'0') + ':' + String(sec).padStart(2,'0');
+}
+function isUrl(t){ return /(youtube\.com\/(watch|shorts|live|embed)|youtu\.be\/)/i.test(t); }
+
+/* ---------- theme ---------- */
+$('themeBtn').addEventListener('click', () => {
+  const html = document.documentElement;
+  const dark = html.getAttribute('data-theme') !== 'light';
+  html.setAttribute('data-theme', dark ? 'light' : 'dark');
+  $('themeBtn').textContent = dark ? '☀️ Light' : '🌙 Dark';
+});
+
+/* ---------- format segmented control ---------- */
+$('fmtSeg').addEventListener('click', e => {
+  const b = e.target.closest('button'); if(!b) return;
+  setFormat(b.dataset.fmt);
+});
+function setFormat(f){
+  format = f;
+  document.querySelectorAll('#fmtSeg button').forEach(b => b.classList.toggle('active', b.dataset.fmt === f));
+  $('bitrate').style.display = f === 'mp3' ? '' : 'none';
+  $('quickFormat').value = f;
+}
+$('quickFormat').addEventListener('change', e => setFormat(e.target.value));
+
+/* ---------- search / URL submit ---------- */
+$('searchForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const q = $('query').value.trim();
+  if(!q){ setStatus('Please paste a YouTube link or type a search term.', true); return; }
+  $('results').innerHTML = '';
+  if(isUrl(q)){ openStudio({url: q}); return; }
+  setStatus('<span class="spinner"></span>Searching YouTube…');
+  try{
+    const r = await fetch('/api/search?q=' + encodeURIComponent(q));
+    const data = await r.json();
+    if(!r.ok) throw new Error(data.error || 'Search failed');
+    setStatus(data.results.length ? data.results.length + ' results — click one to open the converter studio.' : 'No results found.');
+    renderResults(data.results);
+  }catch(err){ setStatus(err.message, true); }
+});
+
+function renderResults(list){
+  const box = $('results'); box.innerHTML = '';
+  list.forEach(v => {
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.innerHTML = '<img loading="lazy" src="' + v.thumbnail + '" alt="">' +
+      '<div class="meta"><div class="t"></div><div class="c"><span></span><span>' + fmtDur(v.duration) + '</span></div></div>';
+    card.querySelector('.t').textContent = v.title;
+    card.querySelector('.c span').textContent = v.channel;
+    card.addEventListener('click', () => openStudio(v));
+    box.appendChild(card);
+  });
+}
+
+/* ---------- studio ---------- */
+async function openStudio(v){
+  clearInterval(pollTimer);
+  $('doneBox').classList.remove('show');
+  $('progressWrap').classList.remove('show');
+  $('studio').classList.add('open');
+  $('stTitle').textContent = v.title || 'Loading…';
+  $('stChan').textContent = v.channel || '';
+  $('stPlayer').src = '';
+  current = v;
+  $('studio').scrollIntoView({behavior:'smooth', block:'start'});
+  if(!v.id){
+    setStatus('<span class="spinner"></span>Reading video info…');
+    try{
+      const r = await fetch('/api/info?url=' + encodeURIComponent(v.url));
+      const data = await r.json();
+      if(!r.ok) throw new Error(data.error || 'Could not read that video');
+      current = data;
+      setStatus('');
+    }catch(err){
+      setStatus(err.message, true);
+      $('studio').classList.remove('open');
+      return;
+    }
+  }
+  $('stTitle').textContent = current.title;
+  $('stChan').textContent = (current.channel || '') + (current.duration ? ' • ' + fmtDur(current.duration) : '');
+  $('stPlayer').src = 'https://www.youtube.com/embed/' + current.id + '?rel=0';
+}
+$('closeStudio').addEventListener('click', () => {
+  clearInterval(pollTimer);
+  $('studio').classList.remove('open');
+  $('stPlayer').src = '';
+});
+
+/* ---------- conversion ---------- */
+$('convertBtn').addEventListener('click', async () => {
+  if(!current) return;
+  $('convertBtn').disabled = true;
+  $('doneBox').classList.remove('show');
+  $('progressWrap').classList.add('show');
+  $('barFill').style.width = '0%';
+  $('progressLbl').textContent = 'Starting…';
+  try{
+    const r = await fetch('/api/convert', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({url: current.url, format, bitrate: $('bitrate').value})
+    });
+    const data = await r.json();
+    if(!r.ok) throw new Error(data.error || 'Could not start conversion');
+    poll(data.job_id);
+  }catch(err){
+    $('progressLbl').textContent = 'Error: ' + err.message;
+    $('convertBtn').disabled = false;
+  }
+});
+
+function poll(jobId){
+  clearInterval(pollTimer);
+  pollTimer = setInterval(async () => {
+    try{
+      const r = await fetch('/api/status/' + jobId);
+      const s = await r.json();
+      if(!r.ok) throw new Error(s.error || 'Status check failed');
+      $('barFill').style.width = (s.progress || 0) + '%';
+      $('progressLbl').textContent = s.stage + ' — ' + (s.progress || 0) + '%';
+      if(s.status === 'done'){
+        clearInterval(pollTimer);
+        $('convertBtn').disabled = false;
+        $('progressLbl').textContent = 'Done!';
+        const dl = '/api/download/' + jobId;
+        $('downloadBtn').href = dl;
+        $('downloadBtn').textContent = '⬇ Download ' + format.toUpperCase();
+        const audio = $('audioPreview');
+        if(format === 'mp3'){ audio.src = dl + '?inline=1'; audio.style.display = ''; }
+        else { audio.removeAttribute('src'); audio.style.display = 'none'; }
+        $('doneBox').classList.add('show');
+      } else if(s.status === 'error'){
+        clearInterval(pollTimer);
+        $('convertBtn').disabled = false;
+        $('progressLbl').textContent = 'Error: ' + (s.error || 'Conversion failed');
+      }
+    }catch(err){
+      clearInterval(pollTimer);
+      $('convertBtn').disabled = false;
+      $('progressLbl').textContent = 'Error: ' + err.message;
+    }
+  }, 1200);
+}
+</script>
+</body>
+</html>

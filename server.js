@@ -27,7 +27,8 @@ try { FFMPEG = require('ffmpeg-static'); } catch (e) { FFMPEG = null; }
 
 const ROOT = __dirname;
 const BIN_DIR = path.join(ROOT, 'bin');
-const YTDLP = path.join(BIN_DIR, process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp');
+const YTDLP_BIN = path.join(BIN_DIR, process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp_linux');
+const YTDLP_ZIPAPP = path.join(BIN_DIR, 'yt-dlp.py');
 const DOWNLOAD_DIR = path.join(ROOT, 'downloads');
 fs.mkdirSync(BIN_DIR, { recursive: true });
 fs.mkdirSync(DOWNLOAD_DIR, { recursive: true });
@@ -65,18 +66,48 @@ function downloadFile(url, dest) {
 }
 
 let ytdlpReady = null;
+let ytRunner = null; // { cmd, prefix } — how to invoke yt-dlp on this host
+
+function pythonAvailable() {
+  const { spawnSync } = require('child_process');
+  for (const py of ['python3', 'python']) {
+    try {
+      const r = spawnSync(py, ['--version'], { windowsHide: true });
+      if (r.status === 0) return py;
+    } catch (e) { /* keep looking */ }
+  }
+  return null;
+}
+
 function ensureYtDlp() {
   if (!ytdlpReady) {
     ytdlpReady = (async () => {
-      if (!fs.existsSync(YTDLP)) {
+      // Preferred route: the yt-dlp zipapp run with the system Python.
+      // The standalone PyInstaller binary fails on restricted shared
+      // hosting (it cannot map shared libraries from its temp extraction),
+      // while python3 + zipapp works on those same hosts.
+      const py = process.platform === 'win32' ? null : pythonAvailable();
+      if (py) {
+        if (!fs.existsSync(YTDLP_ZIPAPP)) {
+          await downloadFile(
+            'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp',
+            YTDLP_ZIPAPP
+          );
+        }
+        ytRunner = { cmd: py, prefix: [YTDLP_ZIPAPP] };
+        return ytRunner;
+      }
+      // Fallback: standalone binary (normal VPS / local machines).
+      if (!fs.existsSync(YTDLP_BIN)) {
         const asset = process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp_linux';
         await downloadFile(
           'https://github.com/yt-dlp/yt-dlp/releases/latest/download/' + asset,
-          YTDLP
+          YTDLP_BIN
         );
-        fs.chmodSync(YTDLP, 0o755);
+        fs.chmodSync(YTDLP_BIN, 0o755);
       }
-      return YTDLP;
+      ytRunner = { cmd: YTDLP_BIN, prefix: [] };
+      return ytRunner;
     })();
   }
   return ytdlpReady;
@@ -84,7 +115,7 @@ function ensureYtDlp() {
 
 function runYtDlp(args) {
   return new Promise((resolve, reject) => {
-    const child = spawn(YTDLP, args, { windowsHide: true });
+    const child = spawn(ytRunner.cmd, [...ytRunner.prefix, ...args], { windowsHide: true });
     let out = '';
     let err = '';
     child.stdout.on('data', (d) => { out += d; });
@@ -179,7 +210,7 @@ async function runConversion(jobId, url, format, bitrate) {
   try {
     await ensureYtDlp();
     await new Promise((resolve, reject) => {
-      const child = spawn(YTDLP, args, { windowsHide: true });
+      const child = spawn(ytRunner.cmd, [...ytRunner.prefix, ...args], { windowsHide: true });
       let errTail = '';
       const onData = (d) => {
         const text = d.toString();

@@ -1,0 +1,264 @@
+#!/usr/bin/env node
+/**
+ * Y2MP3 Clone — Node.js version (for Hostinger Web Apps and any Node host).
+ *
+ * Same functions as the Python version:
+ *   - Paste a YouTube URL OR search by keywords from the same box
+ *   - Search results with thumbnails, channel names and durations
+ *   - Built-in preview player (YouTube embed)
+ *   - MP3 at 320 / 256 / 192 kbps, MP4 up to 720p
+ *   - Live conversion progress, in-browser MP3 playback, download
+ *
+ * How it works: the official standalone yt-dlp binary is downloaded once
+ * into ./bin on first start; FFmpeg comes from the ffmpeg-static package.
+ * No Python needed.
+ */
+'use strict';
+
+const express = require('express');
+const fs = require('fs');
+const https = require('https');
+const path = require('path');
+const { spawn } = require('child_process');
+const crypto = require('crypto');
+
+let FFMPEG = null;
+try { FFMPEG = require('ffmpeg-static'); } catch (e) { FFMPEG = null; }
+
+const ROOT = __dirname;
+const BIN_DIR = path.join(ROOT, 'bin');
+const YTDLP = path.join(BIN_DIR, process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp');
+const DOWNLOAD_DIR = path.join(ROOT, 'downloads');
+fs.mkdirSync(BIN_DIR, { recursive: true });
+fs.mkdirSync(DOWNLOAD_DIR, { recursive: true });
+
+const PORT = process.env.PORT || 3000;
+const JOB_TTL_MS = 60 * 60 * 1000;
+const jobs = new Map();
+
+const YT_URL_RE = /(youtube\.com\/(watch\?.*v=|shorts\/|live\/|embed\/)|youtu\.be\/)[\w-]{6,}/i;
+const isYouTubeUrl = (t) => YT_URL_RE.test(t || '');
+
+/* ------------------------------------------------------------------ */
+/* yt-dlp binary bootstrap                                             */
+/* ------------------------------------------------------------------ */
+function downloadFile(url, dest) {
+  return new Promise((resolve, reject) => {
+    const follow = (u) => {
+      https.get(u, { headers: { 'User-Agent': 'y2mp3-clone' } }, (res) => {
+        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+          res.resume();
+          return follow(res.headers.location);
+        }
+        if (res.statusCode !== 200) {
+          res.resume();
+          return reject(new Error('Download failed: HTTP ' + res.statusCode));
+        }
+        const out = fs.createWriteStream(dest);
+        res.pipe(out);
+        out.on('finish', () => out.close(resolve));
+        out.on('error', reject);
+      }).on('error', reject);
+    };
+    follow(url);
+  });
+}
+
+let ytdlpReady = null;
+function ensureYtDlp() {
+  if (!ytdlpReady) {
+    ytdlpReady = (async () => {
+      if (!fs.existsSync(YTDLP)) {
+        const asset = process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp_linux';
+        await downloadFile(
+          'https://github.com/yt-dlp/yt-dlp/releases/latest/download/' + asset,
+          YTDLP
+        );
+        fs.chmodSync(YTDLP, 0o755);
+      }
+      return YTDLP;
+    })();
+  }
+  return ytdlpReady;
+}
+
+function runYtDlp(args) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(YTDLP, args, { windowsHide: true });
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { err += d; });
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (code === 0) resolve(out);
+      else reject(new Error((err || out || 'yt-dlp failed').trim().slice(0, 400)));
+    });
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* App                                                                 */
+/* ------------------------------------------------------------------ */
+const app = express();
+app.use(express.json());
+app.use(express.static(path.join(ROOT, 'public')));
+
+app.get('/api/search', async (req, res) => {
+  const q = (req.query.q || '').trim();
+  if (!q) return res.status(400).json({ error: 'Empty search query' });
+  if (isYouTubeUrl(q)) return res.json({ redirect: q });
+  try {
+    await ensureYtDlp();
+    const raw = await runYtDlp([
+      'ytsearch8:' + q, '--dump-single-json', '--flat-playlist', '--no-check-certificates',
+      '--no-warnings', '--socket-timeout', '15',
+    ]);
+    const data = JSON.parse(raw);
+    const results = (data.entries || []).filter((e) => e && e.id).map((e) => ({
+      id: e.id,
+      title: e.title || 'Untitled',
+      channel: e.channel || e.uploader || '',
+      duration: e.duration || null,
+      thumbnail: 'https://i.ytimg.com/vi/' + e.id + '/hqdefault.jpg',
+      url: 'https://www.youtube.com/watch?v=' + e.id,
+    }));
+    res.json({ results });
+  } catch (err) {
+    res.status(502).json({ error: 'Search failed: ' + err.message });
+  }
+});
+
+app.get('/api/info', async (req, res) => {
+  const url = (req.query.url || '').trim();
+  if (!isYouTubeUrl(url)) return res.status(400).json({ error: 'Please paste a valid YouTube URL' });
+  try {
+    await ensureYtDlp();
+    const raw = await runYtDlp(['-j', '--no-warnings', '--no-check-certificates', '--skip-download',
+      '--socket-timeout', '15', url]);
+    const info = JSON.parse(raw);
+    res.json({
+      id: info.id,
+      title: info.title,
+      channel: info.channel || info.uploader || '',
+      duration: info.duration || null,
+      thumbnail: 'https://i.ytimg.com/vi/' + info.id + '/hqdefault.jpg',
+      url,
+    });
+  } catch (err) {
+    res.status(502).json({ error: 'Could not read that video: ' + err.message });
+  }
+});
+
+function cleanupOldJobs() {
+  const now = Date.now();
+  for (const [id, job] of jobs) {
+    if (now - job.created > JOB_TTL_MS) {
+      fs.rmSync(path.join(DOWNLOAD_DIR, id), { recursive: true, force: true });
+      jobs.delete(id);
+    }
+  }
+}
+
+async function runConversion(jobId, url, format, bitrate) {
+  const job = jobs.get(jobId);
+  const jobDir = path.join(DOWNLOAD_DIR, jobId);
+  fs.mkdirSync(jobDir, { recursive: true });
+  const outTmpl = path.join(jobDir, '%(title).80s.%(ext)s');
+  const args = [url, '--no-playlist', '--no-warnings', '--no-check-certificates', '--newline',
+    '--socket-timeout', '20', '--retries', '3', '-o', outTmpl];
+  if (FFMPEG) args.push('--ffmpeg-location', FFMPEG);
+  if (format === 'mp4') {
+    args.push('-f', 'bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best[height<=720]/best',
+      '--merge-output-format', 'mp4');
+  } else {
+    args.push('-f', 'bestaudio/best', '-x', '--audio-format', 'mp3',
+      '--audio-quality', bitrate + 'K');
+  }
+
+  try {
+    await ensureYtDlp();
+    await new Promise((resolve, reject) => {
+      const child = spawn(YTDLP, args, { windowsHide: true });
+      let errTail = '';
+      const onData = (d) => {
+        const text = d.toString();
+        errTail = (errTail + text).slice(-600);
+        const m = text.match(/\[download\]\s+([\d.]+)%/);
+        if (m) {
+          job.progress = Math.min(99, Math.floor(parseFloat(m[1])));
+          job.stage = 'Downloading';
+        }
+        if (/\[ExtractAudio\]|\[Merger\]|Post-process/.test(text)) {
+          job.progress = 100;
+          job.stage = 'Converting';
+        }
+      };
+      child.stdout.on('data', onData);
+      child.stderr.on('data', onData);
+      child.on('error', reject);
+      child.on('close', (code) => {
+        if (code === 0) resolve();
+        else reject(new Error(errTail.trim().slice(0, 400) || 'Conversion failed'));
+      });
+    });
+
+    const ext = format === 'mp3' ? '.mp3' : '.mp4';
+    const files = fs.readdirSync(jobDir).filter((f) => f.toLowerCase().endsWith(ext));
+    if (!files.length) throw new Error('Conversion finished but no output file was produced');
+    job.status = 'done';
+    job.progress = 100;
+    job.stage = 'Done';
+    job.filename = files[0];
+    job.filepath = path.join(jobDir, files[0]);
+    // Best-effort title from the filename
+    job.title = files[0].replace(/\.[^.]+$/, '');
+  } catch (err) {
+    job.status = 'error';
+    job.stage = 'Failed';
+    job.error = String(err.message || err).slice(0, 400);
+  }
+}
+
+app.post('/api/convert', (req, res) => {
+  cleanupOldJobs();
+  const body = req.body || {};
+  const url = (body.url || '').trim();
+  const format = (body.format || 'mp3').toLowerCase();
+  const bitrate = String(body.bitrate || '320');
+  if (!isYouTubeUrl(url)) return res.status(400).json({ error: 'Please paste a valid YouTube URL' });
+  if (!['mp3', 'mp4'].includes(format)) return res.status(400).json({ error: 'Format must be mp3 or mp4' });
+  if (format === 'mp3' && !['320', '256', '192'].includes(bitrate)) {
+    return res.status(400).json({ error: 'Bitrate must be 320, 256 or 192' });
+  }
+  const jobId = crypto.randomBytes(6).toString('hex');
+  jobs.set(jobId, {
+    status: 'working', progress: 0, stage: 'Starting', title: null,
+    filepath: null, filename: null, error: null, created: Date.now(),
+  });
+  runConversion(jobId, url, format, bitrate);
+  res.json({ job_id: jobId });
+});
+
+app.get('/api/status/:id', (req, res) => {
+  const job = jobs.get(req.params.id);
+  if (!job) return res.status(404).json({ error: 'Job not found' });
+  res.json({
+    status: job.status, progress: job.progress, stage: job.stage,
+    title: job.title, error: job.error, filename: job.filename,
+  });
+});
+
+app.get('/api/download/:id', (req, res) => {
+  const job = jobs.get(req.params.id);
+  if (!job || job.status !== 'done' || !job.filepath) return res.status(404).end();
+  if (req.query.inline === '1') return res.sendFile(job.filepath);
+  res.download(job.filepath, job.filename);
+});
+
+app.listen(PORT, '0.0.0.0', () => {
+  console.log('Y2MP3 Clone (Node) listening on port ' + PORT);
+  ensureYtDlp()
+    .then(() => console.log('yt-dlp ready'))
+    .catch((e) => console.error('yt-dlp download failed:', e.message));
+});

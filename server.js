@@ -221,9 +221,23 @@ function ensureYtDlp() {
   return ytdlpReady;
 }
 
+const COOKIES_FILE = path.join(BIN_DIR, 'cookies.txt');
+
+/** Args added to every yt-dlp call.
+ *  - Multiple player clients: datacenter IPs (shared hosting, VPS) often
+ *    get "Sign in to confirm you're not a bot" on the default web client;
+ *    the TV/iOS/Safari clients are challenged far less often.
+ *  - If a cookies.txt (exported from a signed-in YouTube session) is
+ *    placed in bin/, it is used automatically. */
+function commonYtArgs() {
+  const a = ['--extractor-args', 'youtube:player_client=android,android_vr'];
+  if (fs.existsSync(COOKIES_FILE)) a.push('--cookies', COOKIES_FILE);
+  return a;
+}
+
 function runYtDlp(args) {
   return new Promise((resolve, reject) => {
-    const child = spawn(ytRunner.cmd, [...ytRunner.prefix, ...args],
+    const child = spawn(ytRunner.cmd, [...ytRunner.prefix, ...commonYtArgs(), ...args],
       { windowsHide: true, env: { ...process.env, ...(ytRunner.env || {}) } });
     let out = '';
     let err = '';
@@ -305,7 +319,7 @@ async function runConversion(jobId, url, format, bitrate) {
   const jobDir = path.join(DOWNLOAD_DIR, jobId);
   fs.mkdirSync(jobDir, { recursive: true });
   const outTmpl = path.join(jobDir, '%(title).80s.%(ext)s');
-  const args = [url, '--no-playlist', '--no-warnings', '--no-check-certificates', '--newline',
+  const args = [url, ...commonYtArgs(), '--no-playlist', '--no-warnings', '--no-check-certificates', '--newline',
     '--socket-timeout', '20', '--retries', '3', '-o', outTmpl];
   if (FFMPEG) args.push('--ffmpeg-location', FFMPEG);
   if (format === 'mp4') {

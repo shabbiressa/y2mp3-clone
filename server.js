@@ -89,6 +89,35 @@ function findModernPython() {
   return null;
 }
 
+const STANDALONE_PY_DIR = path.join(BIN_DIR, 'py312');
+const STANDALONE_PY = path.join(STANDALONE_PY_DIR, 'python', 'bin', 'python3');
+const STANDALONE_PY_URL = 'https://github.com/astral-sh/python-build-standalone/releases/download/20241016/cpython-3.12.7%2B20241016-x86_64-unknown-linux-gnu-install_only.tar.gz';
+
+/** Download a portable CPython 3.12 and run the yt-dlp zipapp with it.
+ *  No venv is created and nothing symlinks to system paths — both of
+ *  which restricted shared hosts (CloudLinux/CageFS) block. */
+async function ensureStandalonePython() {
+  if (!fs.existsSync(STANDALONE_PY)) {
+    const tarball = path.join(BIN_DIR, 'py312.tar.gz');
+    if (!fs.existsSync(tarball)) await downloadFile(STANDALONE_PY_URL, tarball);
+    fs.mkdirSync(STANDALONE_PY_DIR, { recursive: true });
+    const r = spawnSync('tar',
+      ['-xzf', tarball, '-C', STANDALONE_PY_DIR, '--no-same-owner'],
+      { windowsHide: true });
+    if (!fs.existsSync(STANDALONE_PY)) {
+      throw new Error('Could not unpack standalone Python' +
+        (r.stderr ? ': ' + r.stderr.toString().slice(0, 200) : ''));
+    }
+  }
+  if (!fs.existsSync(YTDLP_ZIPAPP)) {
+    await downloadFile(
+      'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp',
+      YTDLP_ZIPAPP
+    );
+  }
+  return { cmd: STANDALONE_PY, prefix: [YTDLP_ZIPAPP], env: {} };
+}
+
 /** Download and unpack the static `uv` tool (used to run yt-dlp when the
  *  host has no modern Python — e.g. Hostinger shared, which ships 3.6). */
 async function ensureUv() {
@@ -136,22 +165,37 @@ function ensureYtDlp() {
         if (mode === 'zipapp') throw new Error('No Python >= 3.9 found for zipapp mode');
       }
 
-      // Route 2: uv (static binary) — uvx downloads its own modern Python
-      // and the yt-dlp package on first use. Works where the system
-      // Python is too old (e.g. 3.6 on Hostinger shared hosting).
+      // Route 2: portable standalone CPython 3.12 + zipapp. No venv, no
+      // symlinks to system paths — safe on CageFS-style shared hosting.
+      if (mode === 'auto' || mode === 'standalone') {
+        try {
+          ytRunner = await ensureStandalonePython();
+          console.log('yt-dlp route: standalone python + zipapp');
+          return ytRunner;
+        } catch (e) {
+          if (mode === 'standalone') throw e;
+          console.error('standalone python route failed, falling back:', e.message);
+        }
+      }
+
+      // Route 3: uv (static binary) with managed Python only — uvx must
+      // not build its tool env on the old system Python, and must not
+      // symlink into system paths.
       if (mode === 'auto' || mode === 'uv') {
         try {
           const uvx = await ensureUv();
           ytRunner = {
             cmd: uvx,
-            prefix: ['yt-dlp'],
+            prefix: ['--python', '3.12', 'yt-dlp'],
             env: {
               UV_CACHE_DIR: path.join(BIN_DIR, '.uv-cache'),
               UV_TOOL_DIR: path.join(BIN_DIR, '.uv-tools'),
               UV_PYTHON_INSTALL_DIR: path.join(BIN_DIR, '.uv-python'),
+              UV_PYTHON_PREFERENCE: 'only-managed',
+              UV_MANAGED_PYTHON: '1',
             },
           };
-          console.log('yt-dlp route: uvx');
+          console.log('yt-dlp route: uvx (managed python)');
           return ytRunner;
         } catch (e) {
           if (mode === 'uv') throw e;

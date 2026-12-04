@@ -66,38 +66,101 @@ function downloadFile(url, dest) {
 }
 
 let ytdlpReady = null;
-let ytRunner = null; // { cmd, prefix } — how to invoke yt-dlp on this host
+let ytRunner = null; // { cmd, prefix, env } — how to invoke yt-dlp on this host
 
-function pythonAvailable() {
-  const { spawnSync } = require('child_process');
-  for (const py of ['python3', 'python']) {
+const { spawnSync } = require('child_process');
+
+/** Find a system Python >= 3.9 (modern yt-dlp needs it). */
+function findModernPython() {
+  if (process.platform === 'win32') return null;
+  const candidates = [
+    'python3.13', 'python3.12', 'python3.11', 'python3.10', 'python3.9',
+    'python3', 'python',
+    '/usr/local/bin/python3.12', '/usr/local/bin/python3.11', '/usr/local/bin/python3',
+  ];
+  for (const py of candidates) {
     try {
       const r = spawnSync(py, ['--version'], { windowsHide: true });
-      if (r.status === 0) return py;
+      if (r.status !== 0) continue;
+      const m = String(r.stdout || r.stderr).match(/(\d+)\.(\d+)/);
+      if (m && (Number(m[1]) > 3 || (Number(m[1]) === 3 && Number(m[2]) >= 9))) return py;
     } catch (e) { /* keep looking */ }
   }
   return null;
 }
 
+/** Download and unpack the static `uv` tool (used to run yt-dlp when the
+ *  host has no modern Python — e.g. Hostinger shared, which ships 3.6). */
+async function ensureUv() {
+  const uvDir = path.join(BIN_DIR, 'uv-x86_64-unknown-linux-gnu');
+  const uvx = path.join(uvDir, 'uvx');
+  if (fs.existsSync(uvx)) return uvx;
+  const tarball = path.join(BIN_DIR, 'uv.tar.gz');
+  await downloadFile(
+    'https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-unknown-linux-gnu.tar.gz',
+    tarball
+  );
+  // --no-same-owner: tar otherwise exits non-zero on shared hosting where
+  // the extracting user cannot chown files to the archive's uid/gid,
+  // even though the files themselves extracted fine.
+  const r = spawnSync('tar', ['-xzf', tarball, '-C', BIN_DIR, '--no-same-owner'],
+    { windowsHide: true });
+  if (!fs.existsSync(uvx)) {
+    throw new Error('Could not unpack uv' + (r.stderr ? ': ' + r.stderr.toString().slice(0, 200) : ''));
+  }
+  fs.chmodSync(uvx, 0o755);
+  return uvx;
+}
+
 function ensureYtDlp() {
   if (!ytdlpReady) {
     ytdlpReady = (async () => {
-      // Preferred route: the yt-dlp zipapp run with the system Python.
-      // The standalone PyInstaller binary fails on restricted shared
-      // hosting (it cannot map shared libraries from its temp extraction),
-      // while python3 + zipapp works on those same hosts.
-      const py = process.platform === 'win32' ? null : pythonAvailable();
-      if (py) {
-        if (!fs.existsSync(YTDLP_ZIPAPP)) {
-          await downloadFile(
-            'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp',
-            YTDLP_ZIPAPP
-          );
+      const mode = (process.env.Y2_YTDLP_MODE || 'auto').toLowerCase();
+
+      // Route 1: system Python >= 3.9 + yt-dlp zipapp.
+      // (The standalone PyInstaller binary cannot map shared libraries on
+      // restricted shared hosting, so it is only a last resort.)
+      if (mode === 'auto' || mode === 'zipapp') {
+        const py = findModernPython();
+        if (py) {
+          if (!fs.existsSync(YTDLP_ZIPAPP)) {
+            await downloadFile(
+              'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp',
+              YTDLP_ZIPAPP
+            );
+          }
+          ytRunner = { cmd: py, prefix: [YTDLP_ZIPAPP], env: {} };
+          console.log('yt-dlp route: zipapp via ' + py);
+          return ytRunner;
         }
-        ytRunner = { cmd: py, prefix: [YTDLP_ZIPAPP] };
-        return ytRunner;
+        if (mode === 'zipapp') throw new Error('No Python >= 3.9 found for zipapp mode');
       }
-      // Fallback: standalone binary (normal VPS / local machines).
+
+      // Route 2: uv (static binary) — uvx downloads its own modern Python
+      // and the yt-dlp package on first use. Works where the system
+      // Python is too old (e.g. 3.6 on Hostinger shared hosting).
+      if (mode === 'auto' || mode === 'uv') {
+        try {
+          const uvx = await ensureUv();
+          ytRunner = {
+            cmd: uvx,
+            prefix: ['yt-dlp'],
+            env: {
+              UV_CACHE_DIR: path.join(BIN_DIR, '.uv-cache'),
+              UV_TOOL_DIR: path.join(BIN_DIR, '.uv-tools'),
+              UV_PYTHON_INSTALL_DIR: path.join(BIN_DIR, '.uv-python'),
+            },
+          };
+          console.log('yt-dlp route: uvx');
+          return ytRunner;
+        } catch (e) {
+          if (mode === 'uv') throw e;
+          console.error('uv route failed, falling back:', e.message);
+        }
+      }
+
+      // Route 3 (last resort): standalone binary — fine on a normal
+      // VPS/local machine, blocked on some shared hosts.
       if (!fs.existsSync(YTDLP_BIN)) {
         const asset = process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp_linux';
         await downloadFile(
@@ -106,7 +169,8 @@ function ensureYtDlp() {
         );
         fs.chmodSync(YTDLP_BIN, 0o755);
       }
-      ytRunner = { cmd: YTDLP_BIN, prefix: [] };
+      ytRunner = { cmd: YTDLP_BIN, prefix: [], env: {} };
+      console.log('yt-dlp route: standalone binary');
       return ytRunner;
     })();
   }
@@ -115,7 +179,8 @@ function ensureYtDlp() {
 
 function runYtDlp(args) {
   return new Promise((resolve, reject) => {
-    const child = spawn(ytRunner.cmd, [...ytRunner.prefix, ...args], { windowsHide: true });
+    const child = spawn(ytRunner.cmd, [...ytRunner.prefix, ...args],
+      { windowsHide: true, env: { ...process.env, ...(ytRunner.env || {}) } });
     let out = '';
     let err = '';
     child.stdout.on('data', (d) => { out += d; });
@@ -210,7 +275,8 @@ async function runConversion(jobId, url, format, bitrate) {
   try {
     await ensureYtDlp();
     await new Promise((resolve, reject) => {
-      const child = spawn(ytRunner.cmd, [...ytRunner.prefix, ...args], { windowsHide: true });
+      const child = spawn(ytRunner.cmd, [...ytRunner.prefix, ...args],
+        { windowsHide: true, env: { ...process.env, ...(ytRunner.env || {}) } });
       let errTail = '';
       const onData = (d) => {
         const text = d.toString();
